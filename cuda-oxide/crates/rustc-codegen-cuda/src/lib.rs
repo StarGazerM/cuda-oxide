@@ -673,6 +673,7 @@ impl CodegenBackend for CudaCodegenBackend {
             );
             let mut artifact_objects = Vec::new();
             let mut link_input_objects = Vec::new();
+            let mut host_result = None;
 
             if self.config.verbose && contains_device_code && !owner_selected {
                 eprintln!(
@@ -798,6 +799,14 @@ impl CodegenBackend for CudaCodegenBackend {
                         dump_llvm_dialect: self.config.dump_llvm_dialect,
                     };
 
+                // Host LLVM workers and device lowering consume the same
+                // immutable MIR, but not one another's outputs. Submit the
+                // host CGUs now; join_codegen still waits for both the host
+                // objects and the fully assembled crate-local device image.
+                if materialization_request.is_some() {
+                    host_result = Some(self.llvm_backend.codegen_crate(tcx));
+                }
+
                 // Run the cuda-oxide pipeline, catching backend panics and
                 // re-emitting them as a cuda-oxide diagnostic. A panic
                 // inside the pipeline (typically pliron's IR invariant
@@ -813,17 +822,20 @@ impl CodegenBackend for CudaCodegenBackend {
                 // hook also captures a backtrace, since by the time we
                 // catch the unwind the stack we want is gone. Capture
                 // honours `RUST_BACKTRACE` so an unset env var still costs
-                // nothing. Hooks are global; rustc's codegen at this entry
-                // point is effectively single-threaded, so the brief
-                // window where the hook is swapped is safe.
+                // nothing. Keep the original ICE hook for host LLVM workers.
                 let (panic_outcome, panic_backtrace) = {
                     use std::backtrace::Backtrace;
                     use std::panic::{AssertUnwindSafe, catch_unwind};
                     use std::sync::{Arc, Mutex};
                     let bt_slot: Arc<Mutex<Option<Backtrace>>> = Arc::new(Mutex::new(None));
                     let bt_setter = Arc::clone(&bt_slot);
-                    let prev_hook = std::panic::take_hook();
-                    std::panic::set_hook(Box::new(move |_info| {
+                    let prev_hook = Arc::new(std::panic::take_hook());
+                    let other_hook = Arc::clone(&prev_hook);
+                    let device_thread = std::thread::current().id();
+                    std::panic::set_hook(Box::new(move |info| {
+                        if std::thread::current().id() != device_thread {
+                            return other_hook(info);
+                        }
                         if let Ok(mut g) = bt_setter.lock() {
                             *g = Some(Backtrace::capture());
                         }
@@ -836,7 +848,8 @@ impl CodegenBackend for CudaCodegenBackend {
                             &device_config,
                         )
                     }));
-                    std::panic::set_hook(prev_hook);
+                    drop(std::panic::take_hook());
+                    std::panic::set_hook(Arc::into_inner(prev_hook).expect("device panic hook was removed"));
                     (r, bt_slot)
                 };
 
@@ -955,7 +968,7 @@ impl CodegenBackend for CudaCodegenBackend {
 
             // Step 3: Delegate ALL host codegen to LLVM backend
             // (No logging here - it fires for every crate including dependencies)
-            let host_result = self.llvm_backend.codegen_crate(tcx);
+            let host_result = host_result.unwrap_or_else(|| self.llvm_backend.codegen_crate(tcx));
 
             // Return the LLVM backend's result
             Box::new(CudaOngoingCodegen {
