@@ -115,7 +115,7 @@ pub fn prepare_mir_module(
     // to Rust aggregate return values by the MIR importer. Prove and remove
     // that ABI-only boundary before mem2reg so the independent register values
     // remain SSA all the way into LLVM/PTX lowering.
-    mir_transforms::forward_compiler_result_bundles::forward_compiler_result_bundles(
+    let forwarded = mir_transforms::forward_compiler_result_bundles::forward_compiler_result_bundles(
         module,
         ctx,
         &mut analyses,
@@ -126,7 +126,9 @@ pub fn prepare_mir_module(
         message: error.disp(ctx).to_string(),
         operation: None,
     })?;
-    verify_operation(ctx, module, "module post-compiler-result-forwarding")?;
+    if forwarded != 0 {
+        verify_operation(ctx, module, "module post-compiler-result-forwarding")?;
+    }
 
     // A by-value aggregate argument initially lives in a MIR alloca. Read-only
     // field/index projections make that alloca non-promotable even though the
@@ -156,7 +158,7 @@ pub fn prepare_mir_module(
     // while result-bundle allocas blocked by dynamic array projections remain.
     // Re-run the same fail-closed forwarding proof here so those bundles can
     // be recovered without teaching the pass to trace arbitrary stack slots.
-    mir_transforms::forward_compiler_result_bundles::forward_compiler_result_bundles(
+    let forwarded = mir_transforms::forward_compiler_result_bundles::forward_compiler_result_bundles(
         module,
         ctx,
         &mut analyses,
@@ -167,11 +169,9 @@ pub fn prepare_mir_module(
         message: error.disp(ctx).to_string(),
         operation: None,
     })?;
-    verify_operation(
-        ctx,
-        module,
-        "module post-mem2reg-compiler-result-forwarding",
-    )?;
+    if forwarded != 0 {
+        verify_operation(ctx, module, "module post-mem2reg-compiler-result-forwarding")?;
+    }
 
     // Formation passes that need promoted SSA values but must still see the
     // original loop CFG run here. In particular, a reduction formation pass
@@ -187,13 +187,11 @@ pub fn prepare_mir_module(
     // An immutable aggregate pointer argument in an always-inline helper can
     // still retain dynamic field/array pointer chains after mem2reg. Recover
     // bounded read-only accesses in typed MIR before LLVM lowering.
-    mir_transforms::scalarize_borrowed_aggregate_reads::
+    let rewritten = mir_transforms::scalarize_borrowed_aggregate_reads::
         canonicalize_bounded_borrowed_pointer_arguments(module, ctx, preparation.verbose);
-    verify_operation(
-        ctx,
-        module,
-        "module post-borrowed-pointer-read-canonicalization",
-    )?;
+    if rewritten != 0 {
+        verify_operation(ctx, module, "module post-borrowed-pointer-read-canonicalization")?;
+    }
 
     if has_high_level_cute_operations {
         // Borrowing a local CuTe value (`&mut tensor`) can leave a `mir.cast`
@@ -218,14 +216,16 @@ pub fn prepare_mir_module(
         verify_operation(ctx, module, "module post-second-mem2reg")?;
     }
 
-    mir_transforms::unroll::unroll_annotated_loops(module, ctx, &mut analyses).map_err(
+    let processed = mir_transforms::unroll::unroll_annotated_loops(module, ctx, &mut analyses).map_err(
         |error| PipelineError::Verification {
             name: "loop-unroll".to_string(),
             message: error.disp(ctx).to_string(),
             operation: None,
         },
     )?;
-    verify_operation(ctx, module, "module post-unroll")?;
+    if processed {
+        verify_operation(ctx, module, "module post-unroll")?;
+    }
 
     run_optional_mir_passes(
         ctx,

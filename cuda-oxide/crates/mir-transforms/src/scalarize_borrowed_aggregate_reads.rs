@@ -616,11 +616,12 @@ struct BorrowedPointerPlan {
 ///
 /// `verbose` is threaded from the pipeline's backend options; the pass itself
 /// never reads the environment.
+/// Returns the number of rewrites; zero leaves the module unchanged.
 pub fn canonicalize_bounded_borrowed_pointer_arguments(
     module: Ptr<Operation>,
     ctx: &mut Context,
     verbose: bool,
-) {
+) -> usize {
     let mut operations = Vec::new();
     collect_ops(ctx, module, &mut operations);
 
@@ -659,6 +660,7 @@ pub fn canonicalize_bounded_borrowed_pointer_arguments(
              {rewritten_loads} dynamic load(s)"
         );
     }
+    rewritten_loads
 }
 
 fn analyze_borrowed_pointer_read(

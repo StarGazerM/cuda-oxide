@@ -142,12 +142,9 @@ fn scope_has_any(ctx: &Context, operations: &[Ptr<Operation>], family: &[OpId]) 
 /// Visit the root and all nested operations in region/block order without changing the IR.
 fn collect_ops(ctx: &Context, root: Ptr<Operation>, output: &mut Vec<Ptr<Operation>>) {
     output.push(root);
-    let regions: Vec<_> = root.deref(ctx).regions().collect();
-    for region in regions {
-        let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
-        for block in blocks {
-            let children: Vec<_> = block.deref(ctx).iter(ctx).collect();
-            for child in children {
+    for region in root.deref(ctx).regions() {
+        for block in region.deref(ctx).iter(ctx) {
+            for child in block.deref(ctx).iter(ctx) {
                 collect_ops(ctx, child, output);
             }
         }
@@ -155,8 +152,7 @@ fn collect_ops(ctx: &Context, root: Ptr<Operation>, output: &mut Vec<Ptr<Operati
 }
 
 /// Dispatch each known CuTe operation's local verifier and reject unknown CuTe operation IDs.
-fn verify_local_op(ctx: &Context, operation: Ptr<Operation>) -> Result {
-    let opid = Operation::get_opid(operation, ctx);
+fn verify_local_op(ctx: &Context, operation: Ptr<Operation>, opid: OpId) -> Result {
     /// Wrap the operation as its recognized concrete type and run local verification.
     macro_rules! verify_as {
         ($ty:ty) => {
@@ -286,7 +282,7 @@ fn verify_local_op(ctx: &Context, operation: Ptr<Operation>) -> Result {
 
     if let Some(result) = result {
         result.map_err(|error| invalid(format!("`{opid}` failed local verification: {error}")))?;
-    } else if opid.dialect.to_string() == crate::CUTE_DIALECT_NAME {
+    } else {
         return Err(VerifyError::Unsupported(format!(
             "unhandled operation `{opid}`"
         )));
@@ -304,10 +300,21 @@ pub fn verify_cute_semantics(ctx: &Context, module: Ptr<Operation>) -> Result {
     let mut all_ops = Vec::new();
     collect_ops(ctx, module, &mut all_ops);
 
-    for operation in &all_ops {
-        verify_local_op(ctx, *operation)?;
+    let cute = CuteTensorMakeOp::get_opid_static().dialect;
+    let mut has_cute_ops = false;
+    for &operation in &all_ops {
+        let id = Operation::get_opid(operation, ctx);
+        if id.dialect == cute {
+            has_cute_ops = true;
+            verify_local_op(ctx, operation, id)?;
+        }
     }
     audit_cute_ghosts(ctx, &all_ops)?;
+    // Ghost-only escapes are invalid even without a CuTe instruction. Family
+    // lifecycle and provenance checks, however, all start from a CuTe op.
+    if !has_cute_ops {
+        return Ok(());
+    }
     for scope in operations_by_scope(ctx, module, &all_ops) {
         verify_scheduler_story(ctx, &scope)?;
         verify_pipeline_story(ctx, &scope)?;

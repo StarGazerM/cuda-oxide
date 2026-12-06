@@ -223,6 +223,8 @@ fn check_clone_budget(
 /// branches disappear, and unreachable original loop blocks are removed.
 ///
 /// Unsupported loop shapes produce a warning and are not unrolled.
+/// Returns whether an annotated function was processed. Even unsupported
+/// annotations can trigger CFG simplification or hint removal.
 pub fn unroll_annotated_loops(
     module: Ptr<Operation>,
     ctx: &mut Context,
@@ -231,21 +233,15 @@ pub fn unroll_annotated_loops(
     // stale that manager's cached dominator trees. We build a fresh manager
     // afterwards instead. (Kept in the signature to match pliron's pass shape.)
     _analyses: &mut AnalysisManager,
-) -> Result<()> {
-    // Nothing annotated => leave every function byte-for-byte untouched.
-    let has_hints = collect_functions(module, ctx)
-        .iter()
-        .any(|&f| !collect_hints(ctx, f.deref(ctx).get_region(0)).is_empty());
-    if !has_hints {
-        return Ok(());
-    }
-
+) -> Result<bool> {
+    let mut processed = false;
     let mut changed = false;
     for func_op in collect_functions(module, ctx) {
         let region = func_op.deref(ctx).get_region(0);
         if collect_hints(ctx, region).is_empty() {
             continue;
         }
+        processed = true;
         let mut function_changed = false;
 
         // Normalize only the annotated function. The marker call often gets its
@@ -476,7 +472,7 @@ pub fn unroll_annotated_loops(
         // blocks are gone and the dominator-based verifier sees the final CFG.
         pliron::operation::verify_operation(module, ctx)?;
     }
-    Ok(())
+    Ok(processed)
 }
 
 /// What happened when we tried to unroll one loop.
