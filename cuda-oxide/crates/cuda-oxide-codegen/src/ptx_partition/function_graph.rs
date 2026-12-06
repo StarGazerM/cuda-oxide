@@ -111,7 +111,7 @@ impl<'a> Graph<'a> {
         Some(Self { ir, bodies, roots, retained })
     }
 
-    pub(super) fn slice(&self, keep: &impl Fn(&str) -> bool) -> String {
+    pub(super) fn slice(&self, keep: &impl Fn(&str) -> bool) -> Option<String> {
         let mut stack = self.roots.clone();
         stack.extend(self.retained.iter().copied().filter(|&id| keep(self.bodies[id].name)));
         let mut live = vec![false; self.bodies.len()];
@@ -128,15 +128,15 @@ impl<'a> Graph<'a> {
         let mut last = 0;
         for (body, needed) in self.bodies.iter().zip(live) {
             if !needed {
-                out.push_str(&self.ir[last..body.start]);
+                super::append_with_used_lists(&mut out, &self.ir[last..body.start], keep)?;
                 out.push_str("declare");
                 out.push_str(&self.ir[body.start + "define".len()..body.signature_end]);
                 out.push('\n');
                 last = body.end;
             }
         }
-        out.push_str(&self.ir[last..]);
-        out
+        super::append_with_used_lists(&mut out, &self.ir[last..], keep)?;
+        Some(out)
     }
 }
 

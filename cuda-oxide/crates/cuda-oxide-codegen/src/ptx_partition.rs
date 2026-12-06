@@ -86,8 +86,10 @@ pub(crate) fn plan(ir: &str, public_symbols: &[String], requested: usize) -> Opt
                 index == 0
             }
         };
-        let slice = graph.as_ref().map(|graph| graph.slice(&keep));
-        let ir = restrict_used_lists(slice.as_deref().unwrap_or(ir), &keep)?;
+        let ir = match &graph {
+            Some(graph) => graph.slice(&keep)?,
+            None => restrict_used_lists(ir, &keep)?,
+        };
         let mut public = group;
         if index == 0 {
             public.extend(shared_public.iter().cloned());
@@ -206,6 +208,15 @@ fn has_duplicable_mutable_global(ir: &str) -> bool {
 /// Returns `None` for a spelling this rewrite does not recognize.
 fn restrict_used_lists(ir: &str, keep: &dyn Fn(&str) -> bool) -> Option<String> {
     let mut output = String::with_capacity(ir.len());
+    append_with_used_lists(&mut output, ir, keep)?;
+    Some(output)
+}
+
+fn append_with_used_lists(output: &mut String, ir: &str, keep: &dyn Fn(&str) -> bool) -> Option<()> {
+    if !ir.contains("@llvm.used = ") && !ir.contains("@llvm.compiler.used = ") {
+        output.push_str(ir);
+        return Some(());
+    }
     for line in ir.split_inclusive('\n') {
         let trimmed = line.trim_end_matches('\n');
         let Some(list) = ["@llvm.used = ", "@llvm.compiler.used = "]
@@ -245,7 +256,7 @@ fn restrict_used_lists(ir: &str, keep: &dyn Fn(&str) -> bool) -> Option<String> 
             output.push('\n');
         }
     }
-    Some(output)
+    Some(())
 }
 
 fn parse(ptx: &str) -> Result<Document<'_>, String> {
