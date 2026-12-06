@@ -5,7 +5,7 @@
 
 //! Restrictions preventing compiler-only CuTe descriptions from entering runtime storage.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use dialect_mir::types::{
     MirArrayType, MirDisjointSliceType, MirEnumType, MirPtrType, MirSliceType, MirStructType,
@@ -248,6 +248,10 @@ pub fn type_contains_cute_ghost(ctx: &Context, ty: TypeHandle) -> bool {
 /// Reject ghost values nested in runtime carriers, signatures, block arguments, or unrelated operations.
 pub(super) fn audit_cute_ghosts(ctx: &Context, all_ops: &[Ptr<Operation>]) -> Result {
     let semantic_ids = all_high_level_semantic_ids();
+    // Types are interned and this audit never mutates the IR. Cache complete
+    // root queries only: partial results from a cycle are not reusable.
+    let mut ghost_types = HashMap::new();
+    let mut contains_ghost = |ty| *ghost_types.entry(ty).or_insert_with(|| type_contains_cute_ghost(ctx, ty));
     let escape = |where_: String| {
         invalid(format!(
             "CuTe compiler-only values must remain direct semantic SSA or typed semantic metadata; a ghost CuTe value escaped in {where_}"
@@ -259,7 +263,7 @@ pub(super) fn audit_cute_ghosts(ctx: &Context, all_ops: &[Ptr<Operation>]) -> Re
         let operation = op_ptr.deref(ctx);
         for value in operation.operands().chain(operation.results()) {
             let ty = value.get_type(ctx);
-            if !type_contains_cute_ghost(ctx, ty) {
+            if !contains_ghost(ty) {
                 continue;
             }
             if !semantic_ids.contains(&opid) || !is_direct_cute_ghost_type(ctx, ty) {
@@ -271,7 +275,7 @@ pub(super) fn audit_cute_ghosts(ctx: &Context, all_ops: &[Ptr<Operation>]) -> Re
                 continue;
             };
             let ty = typed.get_type(ctx);
-            if !type_contains_cute_ghost(ctx, ty) {
+            if !contains_ghost(ty) {
                 continue;
             }
             let direct_metadata = ty.deref(ctx).downcast_ref::<CuteSmemTensorType>().is_some()
@@ -286,13 +290,13 @@ pub(super) fn audit_cute_ghosts(ctx: &Context, all_ops: &[Ptr<Operation>]) -> Re
         for region in operation.regions() {
             for block in region.deref(ctx).iter(ctx) {
                 for argument in block.deref(ctx).arguments() {
-                    if type_contains_cute_ghost(ctx, argument.get_type(ctx)) {
+                    if contains_ghost(argument.get_type(ctx)) {
                         return Err(escape(format!("a block argument below `{opid}`")));
                     }
                 }
                 for (name, attribute) in &block.deref(ctx).attributes.0 {
                     if let Some(typed) = attr_cast::<dyn TypedAttrInterface>(&**attribute)
-                        && type_contains_cute_ghost(ctx, typed.get_type(ctx))
+                        && contains_ghost(typed.get_type(ctx))
                     {
                         return Err(escape(format!("block attribute `{name}` below `{opid}`")));
                     }
