@@ -15,6 +15,8 @@
 use ptx_parse::{CallableKind, Document, TokenKind};
 use std::collections::BTreeSet;
 
+mod function_graph;
+
 /// Below this many kernels per group, process start-up and the repeated IR
 /// parse outweigh the parallel middle-end.
 const MIN_KERNELS_PER_PART: usize = 8;
@@ -73,6 +75,7 @@ pub(crate) fn plan(ir: &str, public_symbols: &[String], requested: usize) -> Opt
     for (index, kernel) in kernels.iter().enumerate() {
         groups[index % parts].push(kernel.clone());
     }
+    let graph = function_graph::Graph::parse(ir, public_symbols, &kernels);
     let mut result = Vec::with_capacity(parts);
     for (index, group) in groups.into_iter().enumerate() {
         let group_set: BTreeSet<&str> = group.iter().map(String::as_str).collect();
@@ -83,7 +86,8 @@ pub(crate) fn plan(ir: &str, public_symbols: &[String], requested: usize) -> Opt
                 index == 0
             }
         };
-        let ir = restrict_used_lists(ir, &keep)?;
+        let slice = graph.as_ref().map(|graph| graph.slice(&keep));
+        let ir = restrict_used_lists(slice.as_deref().unwrap_or(ir), &keep)?;
         let mut public = group;
         if index == 0 {
             public.extend(shared_public.iter().cloned());
@@ -419,6 +423,29 @@ mod tests {
             assert_eq!(used.contains("@helper"), index == 0);
         }
         assert_eq!(kernels.len(), 32);
+    }
+
+    #[test]
+    fn slices_keep_function_pointer_tables_and_their_callees() {
+        let ir = module(16, "@table = internal constant ptr @from_table\n")
+            + "define void @from_table() {\n  call void @nested()\n  ret void\n}\n\
+               define void @nested() {\n  ret void\n}\n\
+               !0 = !{ptr @k0, !\"reqntidx\", i32 256}\n";
+        let parts = plan(&ir, &public(16), 2).unwrap();
+        let second = &parts[1].ir;
+        assert!(second.contains("define void @from_table()"));
+        assert!(second.contains("define void @nested()"));
+        assert!(second.contains("declare ptx_kernel void @k0()"));
+        assert!(second.contains("define ptx_kernel void @k1()"));
+        assert!(second.contains("!0 = !{ptr @k0, !\"reqntidx\", i32 256}"));
+    }
+
+    #[test]
+    fn unrecognized_linkage_uses_whole_definition() {
+        let ir = module(16, "") + "define private void @local() {\n  ret void\n}\n";
+        let parts = plan(&ir, &public(16), 2).unwrap();
+        assert!(parts[1].ir.contains("define private void @local()"));
+        assert!(parts[1].ir.contains("define ptx_kernel void @k0()"));
     }
 
     #[test]
