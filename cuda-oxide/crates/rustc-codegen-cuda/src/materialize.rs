@@ -178,7 +178,7 @@ pub(crate) fn validate_collection(
 }
 
 pub(crate) fn ptx_to_cubin(
-    request: MaterializationRequest,
+    assembler: &PtxAssembler,
     ptx: &[u8],
     module_name: &str,
     target: &str,
@@ -186,7 +186,6 @@ pub(crate) fn ptx_to_cubin(
     debug_policy: DebugPolicy,
 ) -> Result<MaterializedCubin, MaterializeError> {
     let options = options(target, allow_fma_contraction, debug_policy)?;
-    let assembler = checked_ptx_assembler(request)?;
     // nvJitLink's -fma does not control PTX contraction; ptxas --fmad does.
     let report = assembler.assemble_ptx_with_report(NamedInput::new(module_name, ptx), &options)?;
     Ok(MaterializedCubin {
@@ -430,7 +429,7 @@ mod tests {
             tool_identity_handshake: test_handshake(),
         };
         assert!(matches!(
-            ptx_to_cubin(request, b"ptx", "kernel.ptx", "sm_86", false, DebugPolicy::None),
+            checked_ptx_assembler(request),
             Err(MaterializeError::MissingPtxasProvenance)
         ));
     }
@@ -456,13 +455,14 @@ mod tests {
         };
         let ptx = b".version 7.1\n.target sm_86\n.address_size 64\n\
             .visible .entry kernel() { ret; }\n";
+        let assembler = checked_ptx_assembler(request).unwrap();
         for (allow_fma, debug) in [
             (false, DebugPolicy::None),
             (false, DebugPolicy::LineTables),
             (true, DebugPolicy::Full),
         ] {
             let cubin = ptx_to_cubin(
-                request, ptx, "kernel.ptx", "sm_86", allow_fma, debug,
+                &assembler, ptx, "kernel.ptx", "sm_86", allow_fma, debug,
             ).unwrap();
             assert!(cuda_artifact_finalizer::is_valid_cubin(&cubin.bytes));
             assert!(cubin.resource_usage.iter().any(|usage| usage.kernel == "kernel"));

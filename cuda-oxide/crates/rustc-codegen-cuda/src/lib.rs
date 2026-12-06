@@ -803,6 +803,14 @@ impl CodegenBackend for CudaCodegenBackend {
                 // immutable MIR, but not one another's outputs. Submit the
                 // host CGUs now; join_codegen still waits for both the host
                 // objects and the fully assembled crate-local device image.
+                // ptxas records its argv[0] basename in .note.nv.tkinfo. On
+                // Linux we execute the verified descriptor via /proc/self/fd/N;
+                // open it before host LLVM workers allocate their own descriptors.
+                // Defer reporting discovery errors until PTX (not IR) is chosen.
+                let crate_materializer = materialization_request.map(|request| CrateMaterializer {
+                    request,
+                    assembler: materialize::checked_ptx_assembler(request),
+                });
                 if materialization_request.is_some() {
                     host_result = Some(self.llvm_backend.codegen_crate(tcx));
                 }
@@ -896,7 +904,7 @@ impl CodegenBackend for CudaCodegenBackend {
                                     &result,
                                     artifact,
                                     device_functions,
-                                    materialization_request,
+                                    crate_materializer,
                             ) {
                                 Ok((path, link_input)) => {
                                     if self.config.verbose {
@@ -1169,6 +1177,11 @@ fn write_tile_export_descriptions(
     Ok(path)
 }
 
+struct CrateMaterializer {
+    request: materialize::MaterializationRequest,
+    assembler: Result<cuda_artifact_finalizer::PtxAssembler, materialize::MaterializeError>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_device_artifact_object(
     tcx: TyCtxt<'_>,
@@ -1178,7 +1191,7 @@ fn write_device_artifact_object(
     result: &device_codegen::DeviceCodegenResult,
     artifact: &device_codegen::DeviceCodegenArtifact,
     functions: &[collector::CollectedFunction<'_>],
-    materialization_request: Option<materialize::MaterializationRequest>,
+    materialization_request: Option<CrateMaterializer>,
 ) -> Result<(PathBuf, Option<PathBuf>), Box<dyn std::error::Error>> {
     let bundle_name = std::env::var("CARGO_PKG_NAME").unwrap_or_else(|_| output_name.to_string());
     let materialized_artifact = materialize_artifact_for_embedding(
@@ -1326,12 +1339,12 @@ struct MaterializedDeviceArtifact {
 }
 
 fn materialize_artifact_for_embedding(
-    request: Option<materialize::MaterializationRequest>,
+    request: Option<CrateMaterializer>,
     bundle_name: &str,
     result: &device_codegen::DeviceCodegenResult,
     artifact: &device_codegen::DeviceCodegenArtifact,
 ) -> Result<Option<MaterializedDeviceArtifact>, Box<dyn std::error::Error>> {
-    let Some(request) = request else {
+    let Some(CrateMaterializer { request, assembler }) = request else {
         return Ok(None);
     };
     let debug_policy = match result.debug_kind {
@@ -1359,7 +1372,7 @@ fn materialize_artifact_for_embedding(
             debug_policy,
         )?,
         device_codegen::DeviceCodegenArtifactKind::Ptx => materialize::ptx_to_cubin(
-            request,
+            &assembler?,
             &artifact.bytes,
             &artifact.name,
             &result.target,
